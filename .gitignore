@@ -1,0 +1,41 @@
+# ---- 游戏素材（版权归属蛮啾/勇仕/悠星，禁止分发）----
+AzurLaneLive2D/
+Voices/
+VoicesByAction/
+voice-texts.json
+
+# ---- 大数据与第三方数据副本 ----
+voice-tools/index.sqlite3
+voice-tools/*.sqlite3
+voice-tools/ship_skin_template*.json
+voice-tools/ship_l2d*.json
+tools/ship_skin_template*.json
+tools/ship_l2d*.json
+data/
+packages/
+logs/
+
+# ---- Cubism SDK（体积大且需按许可证获取，README 说明版本与补丁）----
+web/_sdk/
+
+# ---- 构建产物（可选推送：需要 GitHub Pages 时删掉这两行）----
+web/site/
+
+# ---- 二进制工具与历史归档 ----
+tools/7za/
+tools/7zextra/
+tools/archive/
+*.7z
+*.zip
+
+# ---- 临时与测试目录 ----
+tools/_*/
+temp/
+tmp/
+*.log
+
+# ---- 编辑器与系统 ----
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

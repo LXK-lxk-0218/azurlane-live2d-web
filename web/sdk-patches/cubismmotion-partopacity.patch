@@ -1,0 +1,28 @@
+--- a/Framework/src/motion/cubismmotion.ts
++++ b/Framework/src/motion/cubismmotion.ts
+@@ -610,16 +610,21 @@
+         CubismMotionCurveTarget.CubismMotionCurveTarget_PartOpacity;
+       ++c
+     ) {
+-      // Find parameter index.
+-      parameterIndex = model.getParameterIndex(curves.at(c).id);
++      // [Azure-Gravure 修复] 原版用 getParameterIndex 查「部件名」——部件 id 不在参数表里，
++      // 永远返回 -1 被 continue 掉，PartOpacity 曲线从未生效，换装部件就全部同时可见。
++      const partOpacityIndex: number = model.getPartIndex(curves.at(c).id);
+ 
+       // Skip curve evaluation if no value in sink.
+-      if (parameterIndex == -1) {
++      if (partOpacityIndex == -1) {
+         continue;
+       }
+ 
+       // Evaluate curve and apply value.
+       value = evaluateCurve(this._motionData, c, time, isCorrection, duration);
+ 
+-      model.setParameterValueByIndex(parameterIndex, value);
++      // 与参数一样按 fadeWeight 混合，动作切换时不会硬跳
++      const sourceOpacity: number = model.getPartOpacityByIndex(partOpacityIndex);
++      const mixedOpacity: number =
++        sourceOpacity + (value - sourceOpacity) * fadeWeight;
++      model.setPartOpacityByIndex(partOpacityIndex, mixedOpacity);
+     }

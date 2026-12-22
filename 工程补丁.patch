@@ -1,0 +1,187 @@
+diff --git a/Assets/Scenes/Azur.unity b/Assets/Scenes/Azur.unity
+index 9f5e388..eacd9f4 100644
+--- a/Assets/Scenes/Azur.unity
++++ b/Assets/Scenes/Azur.unity
+@@ -969,7 +969,7 @@ MonoBehaviour:
+   m_CaretColor: {r: 0.19607843, g: 0.19607843, b: 0.19607843, a: 1}
+   m_CustomCaretColor: 0
+   m_SelectionColor: {r: 0.65882355, g: 0.80784315, b: 1, a: 0.7529412}
+-  m_Text: 
++  m_Text: "D:/Live2D/VoicesByAction/bisimai_2"
+   m_CaretBlinkRate: 0.85
+   m_CaretWidth: 1
+   m_ReadOnly: 0
+@@ -2560,7 +2560,7 @@ MonoBehaviour:
+   m_OnCullStateChanged:
+     m_PersistentCalls:
+       m_Calls: []
+-  m_text: "\u200B"
++  m_text: "D:/Live2D/VoicesByAction/bisimai_2"
+   m_isRightToLeft: 0
+   m_fontAsset: {fileID: 11400000, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
+   m_sharedMaterial: {fileID: 2180264, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
+@@ -2786,7 +2786,7 @@ MonoBehaviour:
+   m_OnCullStateChanged:
+     m_PersistentCalls:
+       m_Calls: []
+-  m_text: "\u200B"
++  m_text: "D:/Live2D/AzurLaneLive2D/Live2D/bisimai_2/bisimai_2.model3.json"
+   m_isRightToLeft: 0
+   m_fontAsset: {fileID: 11400000, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
+   m_sharedMaterial: {fileID: 2180264, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
+@@ -3487,7 +3487,7 @@ MonoBehaviour:
+   m_CaretColor: {r: 0.19607843, g: 0.19607843, b: 0.19607843, a: 1}
+   m_CustomCaretColor: 0
+   m_SelectionColor: {r: 0.65882355, g: 0.80784315, b: 1, a: 0.7529412}
+-  m_Text: 
++  m_Text: "D:/Live2D/AzurLaneLive2D/Live2D/bisimai_2/bisimai_2.model3.json"
+   m_CaretBlinkRate: 0.85
+   m_CaretWidth: 1
+   m_ReadOnly: 0
+@@ -3939,9 +3939,9 @@ MonoBehaviour:
+   m_VoiceDirectoryField: {fileID: 635327237}
+   m_VoiceSetupContent: {fileID: 92978966}
+   m_BaseAnimatorController: {fileID: 9100000, guid: f05158decbbc0fe458a72fc0fb77d969, type: 2}
+-  m_ShipDataPath: H:\Projects\Unity\Azure Gravure\ship_list.json
+-  m_SkinDataPath: H:\Projects\Unity\Azure Gravure\ship_skin_list.json
+-  m_VoiceDataPath: H:\Projects\Unity\Azure Gravure\voiceline.json
++  m_ShipDataPath: "D:/Live2D/data/ship_list.json"
++  m_SkinDataPath: "D:/Live2D/data/ship_skin_list.json"
++  m_VoiceDataPath: "D:/Live2D/data/voiceline.json"
+ --- !u!1001 &1690943438
+ PrefabInstance:
+   m_ObjectHideFlags: 0
+diff --git a/Assets/Scripts/Components/CharacterViewer.cs b/Assets/Scripts/Components/CharacterViewer.cs
+index 4215f10..b3b35c4 100644
+--- a/Assets/Scripts/Components/CharacterViewer.cs
++++ b/Assets/Scripts/Components/CharacterViewer.cs
+@@ -45,9 +45,19 @@ namespace Kiraio.Azure.Components
+             // PhysicsJson =
+             // CubismPhysics3Json.LoadFrom(await WebRequestHelper.GetTextDataAsync(ModelJson.FileReferences.Physics));
+ 
+-            PoseJson = CubismPose3Json.LoadFrom(await WebRequestHelper.GetTextDataAsync(ModelJson.FileReferences.Pose));
+-
++            // The pose reference must be resolved *before* it is loaded: plenty of Azur Lane
++            // models ship "Pose": null in their model3.json, which used to throw here (NRE on
++            // a null json string) and aborted the whole initialization.
+             ModelJson.FileReferences.Pose = $"{baseModelName}.pose3.json";
++            var posePath = Path.Combine(
++                Path.GetDirectoryName(StorageHelper.NormalizePath(ModelJsonFile)) ?? string.Empty,
++                ModelJson.FileReferences.Pose
++            );
++            var poseText = File.Exists(posePath)
++                ? await WebRequestHelper.GetTextDataAsync(posePath)
++                : null;
++            PoseJson = string.IsNullOrEmpty(poseText) ? null : CubismPose3Json.LoadFrom(poseText);
++
+             ModelJson.HitAreas = _touchAreas
+                 .Select(area => new CubismModel3Json.SerializableHitArea { Name = area, Id = area }).ToArray();
+ 
+diff --git a/Assets/Scripts/Utils/WebRequestHelper.cs b/Assets/Scripts/Utils/WebRequestHelper.cs
+index 6cb7b84..db2256d 100644
+--- a/Assets/Scripts/Utils/WebRequestHelper.cs
++++ b/Assets/Scripts/Utils/WebRequestHelper.cs
+@@ -12,6 +12,26 @@ namespace Kiraio.Azure.Utils
+     /// </summary>
+     public static class WebRequestHelper
+     {
++        /// <summary>
++        ///     Turn a local file path into a file:/// URI. UnityWebRequest only accepts URIs
++        ///     (or http/https), so "C:\path\model3.json" would otherwise fail with
++        ///     "Invalid URL" while the file clearly exists.
++        /// </summary>
++        private static string ToRequestUrl(string url)
++        {
++            if (string.IsNullOrWhiteSpace(url) || IsHttp(url))
++                return url;
++
++            try
++            {
++                return new Uri(url, UriKind.Absolute).AbsoluteUri;
++            }
++            catch (UriFormatException)
++            {
++                return url;
++            }
++        }
++
+         /// <summary>
+         ///     Request a file and retrieve the data as text.
+         /// </summary>
+@@ -24,7 +44,7 @@ namespace Kiraio.Azure.Utils
+                 if (string.IsNullOrEmpty(url))
+                     return null;
+ 
+-                using var uwr = UnityWebRequest.Get(url);
++                using var uwr = UnityWebRequest.Get(ToRequestUrl(url));
+                 var asyncOperation = uwr.SendWebRequest();
+                 // Wait for the request to complete (blocking the thread)
+                 while (!asyncOperation.isDone)
+@@ -54,7 +74,7 @@ namespace Kiraio.Azure.Utils
+                 if (string.IsNullOrEmpty(url))
+                     return null;
+ 
+-                using var uwr = UnityWebRequest.Get(url);
++                using var uwr = UnityWebRequest.Get(ToRequestUrl(url));
+                 UniTaskCompletionSource<string> tcs = new();
+ 
+                 uwr.SendWebRequest().completed += _ =>
+@@ -86,7 +106,7 @@ namespace Kiraio.Azure.Utils
+                 if (string.IsNullOrEmpty(url))
+                     return null;
+ 
+-                using var uwr = UnityWebRequest.Get(url);
++                using var uwr = UnityWebRequest.Get(ToRequestUrl(url));
+                 var asyncOperation = uwr.SendWebRequest();
+                 // Wait for the request to complete (blocking the thread)
+                 while (!asyncOperation.isDone)
+@@ -116,7 +136,7 @@ namespace Kiraio.Azure.Utils
+                 if (string.IsNullOrEmpty(url))
+                     return null;
+ 
+-                using var uwr = UnityWebRequest.Get(url);
++                using var uwr = UnityWebRequest.Get(ToRequestUrl(url));
+                 UniTaskCompletionSource<byte[]> tcs = new();
+ 
+                 uwr.SendWebRequest().completed += _ =>
+@@ -149,7 +169,7 @@ namespace Kiraio.Azure.Utils
+                     return null;
+ 
+                 using var uwr = UnityWebRequestMultimedia.GetAudioClip(
+-                    url,
++                    ToRequestUrl(url),
+                     GetAudioType(url)
+                 );
+                 UniTaskCompletionSource<AudioClip> tcs = new();
+diff --git a/Packages/manifest.json b/Packages/manifest.json
+index 88b24b8..89cd6d3 100644
+--- a/Packages/manifest.json
++++ b/Packages/manifest.json
+@@ -1,20 +1,20 @@
+ {
+   "dependencies": {
+-    "com.cysharp.unitask": "https://github.com/Cysharp/UniTask.git?path=src/UniTask/Assets/Plugins/UniTask",
+-    "com.gilzoide.serializable-collections": "https://github.com/gilzoide/unity-serializable-collections.git",
+-    "com.greenbamboogames.playablegraphmonitor": "https://github.com/SolarianZ/UnityPlayableGraphMonitorTool.git",
++    "com.cysharp.unitask": "file:D:/Live2D/packages/UniTask/src/UniTask/Assets/Plugins/UniTask",
++    "com.gilzoide.serializable-collections": "file:D:/Live2D/packages/SerializableCollections",
++    "com.greenbamboogames.playablegraphmonitor": "file:D:/Live2D/packages/PlayableGraphMonitor",
+     "com.unity.2d.animation": "10.2.0",
+     "com.unity.2d.sprite": "1.0.0",
+     "com.unity.ide.rider": "3.0.36",
+     "com.unity.ide.visualstudio": "2.0.23",
+     "com.unity.inputsystem": "1.14.0",
+     "com.unity.nuget.newtonsoft-json": "3.2.1",
+-    "com.unity.render-pipelines.universal": "17.0.4",
++    "com.unity.render-pipelines.universal": "17.0.3",
+     "com.unity.toolchain.win-x86_64-linux-x86_64": "2.0.10",
+     "com.unity.ugui": "2.0.0",
+-    "com.yasirkula.dynamicpanels": "https://github.com/yasirkula/UnityDynamicPanels.git",
+-    "com.yasirkula.ingamedebugconsole": "https://github.com/yasirkula/UnityIngameDebugConsole.git",
+-    "com.yasirkula.simplefilebrowser": "https://github.com/yasirkula/UnitySimpleFileBrowser.git",
++    "com.yasirkula.dynamicpanels": "file:D:/Live2D/packages/DynamicPanels",
++    "com.yasirkula.ingamedebugconsole": "file:D:/Live2D/packages/InGameDebugConsole",
++    "com.yasirkula.simplefilebrowser": "file:D:/Live2D/packages/SimpleFileBrowser",
+     "com.unity.modules.accessibility": "1.0.0",
+     "com.unity.modules.amd": "1.0.0",
+     "com.unity.modules.androidjni": "1.0.0",
