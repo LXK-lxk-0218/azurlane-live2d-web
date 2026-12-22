@@ -1,7 +1,8 @@
 @echo off
-rem 启动网页版（静态服务 + 素材一键更新接口）
+chcp 65001 >nul
+rem 启动网页版：后台运行，cmd 窗口自动关闭
 rem 页面：/web/site/   接口：POST /api/update
-rem 服务根目录自动取本文件所在目录的上一级，克隆到任何位置都能用
+rem 停止服务：双击 停止网页版.bat
 setlocal
 
 set "WEB_DIR=%~dp0"
@@ -9,6 +10,7 @@ set "ROOT=%WEB_DIR%.."
 for %%I in ("%ROOT%") do set "ROOT=%%~fI"
 set "PORT=8080"
 set "URL=http://127.0.0.1:%PORT%/web/site/"
+set "LOG=%ROOT%\logs\serve.log"
 
 where python >nul 2>nul
 if errorlevel 1 (
@@ -25,10 +27,15 @@ if not exist "%ROOT%\web\site\index.html" (
   exit /b 1
 )
 
-echo 服务根目录：%ROOT%
-echo 打开地址：  %URL%
-echo 关闭此窗口即停止服务。
-echo.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='SilentlyContinue'; $port=%PORT%; $listen=Get-NetTCPConnection -State Listen -LocalPort $port; if($listen){ exit 0 }; $log='%LOG%'; New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null; Start-Process -FilePath 'python' -ArgumentList @('-u', '%WEB_DIR%serve.py', [string]$port) -WorkingDirectory '%ROOT%' -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError ($log + '.err') | Out-Null; for($i=0; $i -lt 40; $i++){ try { Invoke-WebRequest -UseBasicParsing ('http://127.0.0.1:' + $port + '/api/ping') -TimeoutSec 1 | Out-Null; exit 0 } catch { Start-Sleep -Milliseconds 250 } }; exit 1"
+
+if errorlevel 1 (
+  echo [!] 服务启动失败，请查看日志：
+  echo     %LOG%
+  echo     %LOG%.err
+  pause
+  exit /b 1
+)
 
 start "" "%URL%"
-python "%WEB_DIR%serve.py" %PORT%
+exit /b 0

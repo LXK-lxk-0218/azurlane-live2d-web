@@ -1,4 +1,5 @@
-﻿@echo off
+@echo off
+chcp 65001 >nul
 rem 一键下载素材（模型 + 语音）
 rem 全量约 7-8 GB；只想先试几套请用命令行加 -Sample 3
 setlocal
