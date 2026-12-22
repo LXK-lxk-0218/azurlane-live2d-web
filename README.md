@@ -112,6 +112,32 @@ python D:\Live2D\web\sdk-patches\apply-partopacity.py
 
 ---
 
+## 致谢
+
+这个项目能跑起来，靠的是下面这些人和项目的工作。
+
+**素材与数据**
+
+- [bungaku-moe/AzurLaneLive2D](https://github.com/bungaku-moe/AzurLaneLive2D) — 271 套 Live2D 模型（moc3 / 贴图 / 动作 / 物理），没有它就没有画面；
+- [Moear · AzurLane-Voice](https://huggingface.co/datasets/Moear/AzurLane-Voice-20261118) — 3328 条语音索引与音频分片；
+- [AzurLaneTools/AzurLaneData](https://github.com/AzurLaneTools/AzurLaneData) — 官方配置表（`ship_skin_template` 五服、船组与角色名），中文名与皮肤 id 校正全靠它。
+
+**工程与思路**
+
+- [bungaku-moe/Azure-Gravure](https://github.com/bungaku-moe/Azure-Gravure) — 同名的 Unity 桌面查看器。热区约定（TouchHead / TouchBody / TouchSpecial）、动作分层、交叉淡化的做法都参考了它，本次还从它的源码里定位到了 SDK 的 PartOpacity 缺陷；
+- [clam314/bd2web](https://github.com/clam314/bd2web) — 「静态站点 + 官方播放器 + 数据表」的整体架构参考；
+- [Live2D Cubism SDK for Web](https://www.live2d.com/en/sdk/download/web/) — 渲染与动作播放的基础，以及自带的 Demo 工程骨架。
+
+**工具**
+
+- Vite、TypeScript、Node.js —— 前端构建；
+- Python 标准库（`http.server`）—— 本地服务与更新接口；
+- [AssetStudio](https://github.com/Perfare/AssetStudio) / [UnityLive2DExtractor](https://github.com/Perfare/UnityLive2DExtractor) —— 文档中「从游戏本体提取」一节使用的工具。
+
+**原作**
+
+- 上海蛮啾网络、厦门勇仕网络、悠星网络 —— 碧蓝航线及其全部美术、语音与文本。本项目的所有素材版权都归他们，代码只是把这些素材放进浏览器里查看。
+
 ## 素材与版权
 
 - 本项目**不包含任何游戏素材**（模型 / 语音 / 台词）；
