@@ -79,14 +79,19 @@ D:\Live2D\
 # 1. 克隆
 git clone https://github.com/LXK-lxk-0218/azurlane-live2d-web.git D:\Live2D
 
-# 2. 放素材（仓库不包含，见《下载与使用.md》第三节）
-#    D:\Live2D\AzurLaneLive2D\Live2D\<资源名>\<资源名>.model3.json
-#    D:\Live2D\VoicesByAction\<资源名>\<动作名>.ogg
+# 2. 一键下载素材（模型 + 语音，约 7~8 GB）
+双击 下载素材.bat
+#    只想先试几套：
+#    powershell -ExecutionPolicy Bypass -File setup-assets.ps1 -Sample 3
 
 # 3. 启动
 双击 web\启动网页版.bat
 # 浏览器访问 http://127.0.0.1:8080/web/site/
 ```
+
+`下载素材.bat` 会自动：检查 git / git-lfs / Python → 克隆模型仓库 → 拉取模型实体（LFS）→ 下载语音索引 → 抓取并整理语音。已存在的文件会跳过，可反复执行、可中断续传。
+
+需要 git-lfs：`winget install --id GitHub.GitLFS`。
 
 改代码时才需要 Node + SDK：
 
