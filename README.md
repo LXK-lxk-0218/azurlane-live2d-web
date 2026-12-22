@@ -73,23 +73,27 @@ D:\Live2D\
 
 ## 快速开始
 
+仓库**自带构建产物**（`web/site`），所以运行只需要「素材 + Python」，不需要 Node 和 SDK。
+
 ```powershell
-# 1. 克隆仓库
+# 1. 克隆
 git clone https://github.com/LXK-lxk-0218/azurlane-live2d-web.git D:\Live2D
 
-# 2. 自行准备素材（仓库不包含，见《下载与使用.md》）
-#    AzurLaneLive2D\Live2D\<资源名>\<资源名>.model3.json
-#    VoicesByAction\<资源名>\<动作名>.ogg
+# 2. 放素材（仓库不包含，见《下载与使用.md》第三节）
+#    D:\Live2D\AzurLaneLive2D\Live2D\<资源名>\<资源名>.model3.json
+#    D:\Live2D\VoicesByAction\<资源名>\<动作名>.ogg
 
-# 3. 放入 Cubism SDK for Web 5-r.3（见文档），然后应用 SDK 补丁
-python web\sdk-patches\apply-partopacity.py
-
-# 4. 构建并部署
-powershell -File web\rebuild.ps1
-
-# 5. 启动
+# 3. 启动
 双击 web\启动网页版.bat
 # 浏览器访问 http://127.0.0.1:8080/web/site/
+```
+
+改代码时才需要 Node + SDK：
+
+```powershell
+# 安装 SDK 到 web\_sdk\，应用补丁，然后构建
+python web\sdk-patches\apply-partopacity.py
+powershell -File web\rebuild.ps1
 ```
 
 > **必须走 HTTP**：直接双击 `index.html`（`file://`）会因跨域读不到模型。

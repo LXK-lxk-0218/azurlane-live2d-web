@@ -18,8 +18,6 @@ logs/
 # ---- Cubism SDK（体积大且需按许可证获取，README 说明版本与补丁）----
 web/_sdk/
 
-# ---- 构建产物（可选推送：需要 GitHub Pages 时删掉这两行）----
-web/site/
 
 # ---- 二进制工具与历史归档 ----
 tools/7za/
