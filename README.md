@@ -75,7 +75,7 @@ D:\Live2D\
 
 ```powershell
 # 1. 克隆仓库
-git clone https://github.com/LXK-lxk-0218/azure-gravure-web.git D:\Live2D
+git clone https://github.com/LXK-lxk-0218/azurlane-live2d-web.git D:\Live2D
 
 # 2. 自行准备素材（仓库不包含，见《下载与使用.md》）
 #    AzurLaneLive2D\Live2D\<资源名>\<资源名>.model3.json
