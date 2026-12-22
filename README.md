@@ -1,0 +1,130 @@
+# Azure Gravure Web
+
+> 在浏览器里浏览碧蓝航线（Azur Lane）的 Live2D 皮肤。
+> 271 套模型 · 3328 条语音 · 3323 条中日台词 · 中英双语搜索 · 素材一键更新
+
+纯前端实现（TypeScript + Vite + Live2D Cubism SDK for Web），
+起一个本地静态服务即可使用，无需 Unity、无需安装客户端。
+
+![license](https://img.shields.io/badge/license-MIT-blue)
+![sdk](https://img.shields.io/badge/Cubism%20SDK-5--r.3-orange)
+![skins](https://img.shields.io/badge/skins-271-green)
+
+---
+
+## 功能
+
+| 分类 | 能力 |
+|---|---|
+| **浏览** | 左侧抽屉列表，271 套皮肤；中文名 / 英文名 / `skin_id` / 资源名搜索，空格分隔多关键词 |
+| **动作** | 按 `login → idle → home → main_* → touch_*` 固定顺序排列；0.4 秒交叉淡化（可关） |
+| **热区** | 头 / 胸 / 身三个标准热区精确命中；任意部位点击按高度分区兜底 |
+| **语音** | 动作 ↔ 语音手动绑定、试听、解绑（存 `localStorage`）；切皮肤立刻停旧语音 |
+| **台词** | 中日双语气泡，跟随语音显示，可关 |
+| **手势** | 长按 0.6 秒触发特殊反应；横滑切 `main_1` / `main_2`；拖动带部位形变 |
+| **视角** | 鼠标悬停视线跟随（可选仅拖拽）；移动端陀螺仪跟随；滚轮缩放 0.6–3.5×；双击全屏 |
+| **待机** | 静默 45 秒且无动作播放时，才随机说一句待机台词 |
+| **视觉** | 径向渐变背景、换装闪白转场、合成表情（默认 / 笑颜 / 惊讶 / 害羞）、可开关 BGM |
+| **运维** | 抽屉内「更新素材」一键跑完整流水线；`smoke-test-web.ps1` 32 项冒烟检查 |
+
+---
+
+## 技术栈
+
+```
+前端      TypeScript 5 + Vite 6
+渲染      Live2D Cubism SDK for Web 5-r.3（WebGL）
+目录索引  Python 3 脚本（标准库为主）
+本地服务  serve.py（Python 标准库 http.server + 线程化更新接口）
+数据      271 套 model3.json / moc3 / 贴图 / 动作 / 物理
+```
+
+架构三条线：
+
+```
+浏览器 ──▶ /skins.manifest.json ──▶ 皮肤列表、语音文件清单
+        ──▶ /AzurLaneLive2D/Live2D/<资源名>/...  ──▶ Cubism 加载并渲染
+        ──▶ /VoicesByAction/<资源名>/<动作名>.ogg ──▶ 语音
+本地服务 serve.py 额外提供 POST /api/update，页面上的「更新素材」按钮调用它执行更新流水线
+```
+
+---
+
+## 目录结构
+
+```
+D:\Live2D\
+├─ web\
+│   ├─ serve.py              静态服务 + /api/update（入口）
+│   ├─ rebuild.ps1           构建并部署
+│   ├─ 启动网页版.bat        启动服务并打开浏览器
+│   ├─ sdk-patches\          **SDK 补丁归档（必须保留）**
+│   ├─ patches-archive\      52 个一次性改写脚本（历史留存）
+│   └─ site\                 部署产物
+├─ tools\                    素材处理、审计、冒烟测试脚本
+├─ voice-tools\              语音抓取 / 校验 / 改名 / 清单生成
+├─ AzurLaneLive2D\Live2D\    271 套模型（不进仓库）
+├─ VoicesByAction\           语音，文件名 = 动作名（不进仓库）
+├─ skins.manifest.json       皮肤与语音索引
+└─ 下载与使用.md             **完整安装与使用文档**
+```
+
+---
+
+## 快速开始
+
+```powershell
+# 1. 克隆仓库
+git clone https://github.com/LXK-lxk-0218/azure-gravure-web.git D:\Live2D
+
+# 2. 自行准备素材（仓库不包含，见《下载与使用.md》）
+#    AzurLaneLive2D\Live2D\<资源名>\<资源名>.model3.json
+#    VoicesByAction\<资源名>\<动作名>.ogg
+
+# 3. 放入 Cubism SDK for Web 5-r.3（见文档），然后应用 SDK 补丁
+python web\sdk-patches\apply-partopacity.py
+
+# 4. 构建并部署
+powershell -File web\rebuild.ps1
+
+# 5. 启动
+双击 web\启动网页版.bat
+# 浏览器访问 http://127.0.0.1:8080/web/site/
+```
+
+> **必须走 HTTP**：直接双击 `index.html`（`file://`）会因跨域读不到模型。
+> **必须用 `serve.py` 启动**：`python -m http.server` 没有更新接口，页面上的「更新素材」按钮会不可用。
+
+详细步骤、目录约定、故障排查见 **[下载与使用.md](下载与使用.md)**。
+
+---
+
+## SDK 补丁（重要）
+
+工程直接修改了 Cubism SDK 的一处源码，**SDK 升级或重装后必须重新应用**，否则「手臂重复」问题会复现。
+
+```powershell
+python D:\Live2D\web\sdk-patches\apply-partopacity.py
+```
+
+问题根源：`Framework/src/motion/cubismmotion.ts` 在处理 `PartOpacity` 曲线时，用 `getParameterIndex`
+去查「部件名」，永远返回 `-1`，导致全库 **1377 / 8371** 个动作的部件透明度曲线从未生效。
+
+---
+
+## 素材与版权
+
+- 本项目**不包含任何游戏素材**（模型 / 语音 / 台词）；
+- 素材版权归上海蛮啾 / 厦门勇仕 / 悠星等权利人，请自行从合法途径获取，仅用于本地个人研究；
+- Live2D Cubism SDK 遵循 Live2D 官方许可：个人 / 小规模免费，商用需另行授权；
+- 若你是权利人并认为本项目有不妥，请提 issue，会立即处理。
+
+## 许可
+
+代码部分以 MIT 许可发布；第三方 SDK 与素材沿用各自许可。
+
+## 相关项目
+
+- [bungaku-moe/Azure-Gravure](https://github.com/bungaku-moe/Azure-Gravure) — 同名的 Unity 桌面版查看器，动作分层的思路来源于此
+- [bungaku-moe/AzurLaneLive2D](https://github.com/bungaku-moe/AzurLaneLive2D) — 模型资源仓库
+- [clam314/bd2web](https://github.com/clam314/bd2web) — 「静态站点 + 官方播放器」思路参考
