@@ -531,3 +531,50 @@ motion.setFadeOutTime(0.4);
 排查时发现原版 `startMotion()` 的异步分支只把动作加载进缓存，**真正启动的 `startMotionPriority()`
 是同步调用的**，此时 `motion` 仍是 null —— 于是某个动作**第一次点击没反应、第二次才播**。
 现在加载完成的回调里直接启动（`startLoadedMotion(motion, true)`），同步分支复用同一函数。
+
+## 官方 ship_l2d 互动表（ougen_8 第一版）
+
+`web/_sdk/.../Demo/src/ship_l2d.ts` 会按 `skinId` 读取 `tools/ship_l2d_cn.json`，把官方逐部位互动表接到鼠标交互上。第一版只对 **`ougen_8`**（欧根亲王 · 微醺与试探的距离，skinId 403037）默认启用；`?shipL2D=1` 可强制给其他有配置的皮肤启用。
+
+```
+http://127.0.0.1:8080/web/site/?model=ougen_8
+http://127.0.0.1:8080/web/site/?model=ougen_8&debugZones=1   ← 叠加层
+```
+
+### 已实现
+
+- 47 条规则全部加载：41 个命名命中区（26 个 `TouchIdle*`、15 个 `TouchDrag*`） + 6 条无 drawable 的参数/视角规则。
+- 命中区按**命名四边形**判定，不走 `opacity < 0.4` 过滤（官方命中片很多是透明片）；命中后 `touch_idleN` 直接播指定动作，不再用三热区兜底。
+- 圈划参数开关：在命中区里**按住绕圈**切换参数，范围按配置 `range`，并 clamp 到模型实际范围。`Stock1`、`Stock2`、`ShoseOff`、`ShowStar`、`BondMouth`（Drag2）等。判定：去掉 pointerdown 起点后按轨迹质心累计角度；达到 1.4π 直接通过，或轨迹覆盖质心四个象限且累计 ≥ 1.02π 也通过（容忍事件合并丢角度）。**单击 Drag2 只提示圈划、不会切换**；直线拖拽也不会通过（官方 `circle: true` 要求圈划）。
+- Drag2 出现路径：`TouchIdle1` → 保持 `touch_idle1` → `TouchIdle2` → 保持 `touch_idle2` 时在场的是 `TouchDrag1(BondEyes) / TouchDrag2(BondMouth) / TouchDrag11(ShowStar) / TouchIdle9(touch_idle3)`；其中 Drag2 是圈划参数 `BondMouth`，`touch_drag2` 动作则是 `TouchDrag7`（Drag7，路径 `TouchIdle14 → TouchDrag7`）。
+- 参数监听：`listener_data.change` 到达阈值时触发动作，例如 `ButtHeart1=12 → touch_idle11`、`ButtHeart1=0 → touch_idle24`、`KissShow=7 → touch_idle12`、`KissShow=0 → touch_idle24`。
+- **主行为保持 + 次级队列**：初级动作播放期间（`busy`），后续的点击动作、圈划参数切换、参数监听动作，以及通用三热区/长按/横滑触发的动作，都只进入队列并提示「已排队」；等初级动作的 `onFinished` 回调真正播完后，再用 `setTimeout(..., 0)` 启动下一条（不会调用 `stopAllMotions` 中途关闭初级）。**没有排队时初级动作不会回 idle，而是停在最终姿态**（`LAppModel._holdPose`）：例如点 `TouchIdle1` 播完 `touch_idle1` 后，最终姿态会持续显示 `TouchIdle2 / TouchIdle3 / TouchIdle10 / TouchIdle18 / TouchIdle25 / TouchDrag11`，可以继续点 `TouchIdle2 → touch_idle2`；次级触发时 `startMotion` 清掉 hold 并开始下一动作。队列上限 12 条，按 FIFO 逐条执行。如果用户用抽屉里的动作按钮强行插入其它动作，轮询检测到 `motionSerial` 变化后释放锁并丢弃队列，避免把新动作当成初级而卡死。状态见 `__agShipL2D.state()` 的 `busy / busyGroup / busyForMs / heldGroup / holding / queueLength / queue`。
+- **抽屉底部「触发区」按钮**（或 `?debugZones=1`）：2D canvas 叠加层，把**当前在场**的命中区按颜色画出（蓝=点击动作、橙=按住绕圈、紫=点击参数），每个框内直接标出「标签 + 触发方式 → 目标」，如 `Idle1 / 点击→touch_idle1`、`Drag11 / 圈划→ShowStar`；左上角图例说明操作方式并显示在场/总数、保持/排队状态与最近命中。按钮再点一次关闭；非 `ougen_8` 皮肤点击会提示未接入官方触发表。
+
+### 关键限制（实测）
+
+抽取出来的 `ougen_8.moc3` 里，命中四边形是否在场**随姿态变化**：初始 idle 只有 **8 个**位于可视区；动作播完若立刻回 idle，其余命中片会收回去。现在初级动作播完保持最终姿态后，状态对应的新命中区会持续显示：
+
+| 状态 | 在场命中区 |
+|---|---|
+| 初始 idle | `TouchIdle1 / TouchIdle7 / TouchIdle14 / TouchIdle20` + 圈划 `TouchDrag11/15/16/17`（8 个） |
+| 点 `TouchIdle1` 播完 `touch_idle1` 并保持 | `TouchIdle2 / TouchIdle3 / TouchIdle10 / TouchIdle18 / TouchIdle25` + 圈划 `TouchDrag11`（6 个） |
+| 再点 `TouchIdle2` | 命中 `TouchIdle2 → touch_idle2`，进入下一状态 |
+
+其余命中片在初始 idle 下 `opacity=0`、顶点停在画外，但会随状态切换重新出现，并不是永远不可点；目前只验证了上述状态链，未逐一验证 33 个的完整可达路径。调试 API `__agShipL2D.trigger('<TouchIdleN>')` 可直接派发全部 41 条规则验证逻辑。
+
+其他限制：语音仍按 `<动作>.ogg` 映射，26 个 `touch_idle*` 没有同名语音文件；`circle` 的 `target`、`listener_data` 的 type 等字段语义未完全还原；圈划阈值是经验值。
+
+### 状态链自动验证（深度 3）
+
+`logs/s2d-bfs.js` 用无头 Edge 从初始 idle 开始做广度优先探索：每个状态都从全新页面重放路径，点击该状态所有在场 action 命中区，等待 `heldGroup === 目标动作 && !busy` 后记录结果。
+
+- 共 **27 个保持状态**（深度 0：1、深度 1：4、深度 2：11、深度 3：11），**46 条点击转移**。
+- 深度 1：4/4 成功；深度 2：11/11 成功；**深度 3：31/31 成功，0 失败**。
+- 深度 3 触发 19 个不同动作（含回到已有状态的循环），新增 11 个保持状态：`touch_idle3 / 5 / 11 / 12 / 13 / 16 / 19 / 22 / 23 / 24 / 26`。
+- 最大等待 12.5 秒（`touch_idle11` 的时长）；没有命中失败、没有超时。
+- 证据：`logs/s2d-bfs-result.json`（完整节点/边/在场命中区/日志）。
+
+### 调试 API
+
+`window.__agShipL2D`：`state()`、`rules()`、`quads()`（含 `onScreen`）、`findPoint(drawable)`、`hitTestPoint(x,y)`、`trigger(drawable)`、`setParameter(name,value)`、`getParameter(name)`、`logs()`。自动验证脚本在 `logs/s2d-e2e3.js`。

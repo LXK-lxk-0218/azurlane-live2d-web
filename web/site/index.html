@@ -303,7 +303,8 @@
       font-size: 10px;
       padding: 1px 4px;
     }
-    .drawer-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .drawer-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    #zones-btn.on { color: var(--accent); border-color: rgba(106,166,255,.65); background: rgba(106,166,255,.14); }
 
     #update-modal {
       position: fixed;
@@ -375,7 +376,7 @@
   <!-- Live2DCubismCore script -->
   <script src = "./Core/live2dcubismcore.js"></script>
   <!-- Build script -->
-  <script type="module" crossorigin src="./assets/index-wDpAgn8o.js"></script>
+  <script type="module" crossorigin src="./assets/index-BMrDnT3B.js"></script>
 </head>
 <body>
   <div id="bg"></div>
@@ -432,6 +433,7 @@
       </label>
       <button id="bgm-btn" class="icon-btn" style="width:auto;padding:0 8px;font-size:10px;">BGM</button>
       <button id="gyro-btn" class="icon-btn" style="width:auto;padding:0 8px;font-size:10px;">陀螺仪</button>
+      <button id="zones-btn" class="icon-btn" style="width:auto;padding:0 8px;font-size:10px;" title="显示/隐藏官方互动命中区与触发方式">触发区</button>
       <button id="update-btn" class="icon-btn" style="width:auto;padding:0 8px;font-size:10px;">更新素材</button>
       <span>滚轮缩放 · 双击全屏 · Ctrl+双击复位</span>
     </div>
