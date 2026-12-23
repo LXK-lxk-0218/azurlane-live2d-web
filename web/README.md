@@ -532,9 +532,11 @@ motion.setFadeOutTime(0.4);
 是同步调用的**，此时 `motion` 仍是 null —— 于是某个动作**第一次点击没反应、第二次才播**。
 现在加载完成的回调里直接启动（`startLoadedMotion(motion, true)`），同步分支复用同一函数。
 
-## 官方 ship_l2d 互动表（ougen_8 第一版）
+## 官方 ship_l2d 互动表（87 个静态校验通过的模型）
 
-`web/_sdk/.../Demo/src/ship_l2d.ts` 会按 `skinId` 读取 `tools/ship_l2d_cn.json`，把官方逐部位互动表接到鼠标交互上。第一版只对 **`ougen_8`**（欧根亲王 · 微醺与试探的距离，skinId 403037）默认启用；`?shipL2D=1` 可强制给其他有配置的皮肤启用。
+`web/_sdk/.../Demo/src/ship_l2d.ts` 会按 `skinId` 读取 `tools/ship_l2d_cn.json`，把官方逐部位互动表接到鼠标交互上。当前默认启用 87 个静态校验通过的模型（名单见 `ship_l2d.ts` 的 `ENABLED_ASSETS`）；`?shipL2D=1` 可强制给其他有配置的皮肤启用。
+
+其中 `ougen_8` 保留早期的“圈划”交互；其余 86 个模型走 `azur_gestures.ts` 的官方 Gestures 状态机：同名 drawable 条件随机、action 数组随机、action_list、按住/拖动、idle/enable/ignore、参数平滑回退，以及当前启用数据中出现的 trigger 类型（含 type 7 listener、type 10 动画进度、type 12 扩展许可、type 15/16 模型内井字棋）。下面是 `ougen_8` 第一版的交互细节。
 
 ```
 http://127.0.0.1:8080/web/site/?model=ougen_8
@@ -549,7 +551,7 @@ http://127.0.0.1:8080/web/site/?model=ougen_8&debugZones=1   ← 叠加层
 - Drag2 出现路径：`TouchIdle1` → 保持 `touch_idle1` → `TouchIdle2` → 保持 `touch_idle2` 时在场的是 `TouchDrag1(BondEyes) / TouchDrag2(BondMouth) / TouchDrag11(ShowStar) / TouchIdle9(touch_idle3)`；其中 Drag2 是圈划参数 `BondMouth`，`touch_drag2` 动作则是 `TouchDrag7`（Drag7，路径 `TouchIdle14 → TouchDrag7`）。
 - 参数监听：`listener_data.change` 到达阈值时触发动作，例如 `ButtHeart1=12 → touch_idle11`、`ButtHeart1=0 → touch_idle24`、`KissShow=7 → touch_idle12`、`KissShow=0 → touch_idle24`。
 - **主行为保持 + 次级队列**：初级动作播放期间（`busy`），后续的点击动作、圈划参数切换、参数监听动作，以及通用三热区/长按/横滑触发的动作，都只进入队列并提示「已排队」；等初级动作的 `onFinished` 回调真正播完后，再用 `setTimeout(..., 0)` 启动下一条（不会调用 `stopAllMotions` 中途关闭初级）。**没有排队时初级动作不会回 idle，而是停在最终姿态**（`LAppModel._holdPose`）：例如点 `TouchIdle1` 播完 `touch_idle1` 后，最终姿态会持续显示 `TouchIdle2 / TouchIdle3 / TouchIdle10 / TouchIdle18 / TouchIdle25 / TouchDrag11`，可以继续点 `TouchIdle2 → touch_idle2`；次级触发时 `startMotion` 清掉 hold 并开始下一动作。队列上限 12 条，按 FIFO 逐条执行。如果用户用抽屉里的动作按钮强行插入其它动作，轮询检测到 `motionSerial` 变化后释放锁并丢弃队列，避免把新动作当成初级而卡死。状态见 `__agShipL2D.state()` 的 `busy / busyGroup / busyForMs / heldGroup / holding / queueLength / queue`。
-- **抽屉底部「触发区」按钮**（或 `?debugZones=1`）：2D canvas 叠加层，把**当前在场**的命中区按颜色画出（蓝=点击动作、橙=按住绕圈、紫=点击参数），每个框内直接标出「标签 + 触发方式 → 目标」，如 `Idle1 / 点击→touch_idle1`、`Drag11 / 圈划→ShowStar`；左上角图例说明操作方式并显示在场/总数、保持/排队状态与最近命中。按钮再点一次关闭；非 `ougen_8` 皮肤点击会提示未接入官方触发表。
+- **抽屉底部「触发区」按钮**（或 `?debugZones=1`）：2D canvas 叠加层，把**当前在场**的命中区按颜色画出（蓝=点击动作、橙=按住绕圈、紫=点击参数），每个框内直接标出「标签 + 触发方式 → 目标」，如 `Idle1 / 点击→touch_idle1`、`Drag11 / 圈划→ShowStar`；左上角图例说明操作方式并显示在场/总数、保持/排队状态与最近命中。按钮再点一次关闭；未启用的皮肤点击会提示未接入官方触发表。
 
 ### 关键限制（实测）
 
