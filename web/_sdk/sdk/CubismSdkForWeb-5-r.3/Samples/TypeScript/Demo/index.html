@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Azure Gravure · 碧蓝航线 Live2D</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --panel: rgba(22, 25, 33, 0.92);
+      --text: #e6e8ee;
+      --muted: #8b90a0;
+      --accent: #6aa6ff;
+      --line: rgba(255, 255, 255, 0.07);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.5 system-ui, "Microsoft YaHei", -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overscroll-behavior: none;
+      touch-action: none;
+    }
+
+    /* Cubism 的 canvas 由 Demo 动态插到 body 上 */
+    body > canvas {
+      position: fixed;
+      inset: 0;
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      z-index: 1;
+    }
+
+    /* 左侧边缘感应区：鼠标碰到就拉出抽屉 */
+    #bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      background:
+        radial-gradient(1200px 700px at 50% 28%, #1c2436 0%, #0e1219 55%, #08090d 100%);
+    }
+
+    #edge-hotzone {
+      position: fixed;
+      top: 0; left: 0; bottom: 0;
+      width: 16px;
+      z-index: 19;
+    }
+
+    /* 关闭状态下的提示条 */
+    #handle {
+      position: fixed;
+      top: 50%; left: 0;
+      transform: translateY(-50%);
+      width: 4px; height: 72px;
+      border-radius: 0 4px 4px 0;
+      background: rgba(255, 255, 255, 0.28);
+      z-index: 18;
+      opacity: 0;
+      transition: opacity 0.4s;
+      pointer-events: none;
+    }
+    #handle.visible { opacity: 1; }
+
+    #drawer {
+      position: fixed;
+      top: 0; left: 0; bottom: 0;
+      width: 320px;
+      background: var(--panel);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-right: 1px solid var(--line);
+      transform: translateX(-100%);
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    #drawer.open { transform: translateX(0); }
+
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 16px 10px;
+    }
+    .brand {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+    }
+    .brand small {
+      display: block;
+      font-weight: 400;
+      font-size: 11px;
+      letter-spacing: 0;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .icon-btn {
+      width: 26px; height: 26px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--muted);
+      cursor: pointer;
+      line-height: 1;
+    }
+    .icon-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+
+    .nav-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      padding: 0 12px;
+      margin-bottom: 10px;
+    }
+    #search {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      outline: none;
+      font-size: 13px;
+    }
+    #search:focus { border-color: rgba(106, 166, 255, 0.5); }
+    #random-btn {
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 13px;
+    }
+    #random-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+
+    #title {
+      padding: 0 14px 8px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #list {
+      list-style: none;
+      margin: 0;
+      padding: 0 8px 8px;
+      overflow-y: auto;
+      flex: 1;
+      min-height: 0;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
+    }
+    #list li {
+      padding: 8px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      opacity: 0.82;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: 13px;
+    }
+    #list li:hover { background: rgba(255, 255, 255, 0.06); opacity: 1; }
+    #list li.active {
+      background: rgba(106, 166, 255, 0.16);
+      box-shadow: inset 0 0 0 1px rgba(106, 166, 255, 0.35);
+      opacity: 1;
+    }
+
+    .section {
+      border-top: 1px solid var(--line);
+      padding: 10px 12px;
+    }
+    .section-label {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    #motion-bar, #voice-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      max-height: 104px;
+      overflow-y: auto;
+      scrollbar-width: thin;
+    }
+    #motion-bar button, #voice-bar button {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+      cursor: pointer;
+      opacity: 0.85;
+      white-space: nowrap;
+    }
+    #motion-bar button:hover, #voice-bar button:hover {
+      opacity: 1;
+      background: rgba(255, 255, 255, 0.09);
+    }
+    #motion-bar button.bound {
+      border-color: rgba(255, 208, 94, 0.55);
+      color: #ffe2a3;
+    }
+    #voice-bar button.selected {
+      background: rgba(255, 208, 94, 0.22);
+      border-color: rgba(255, 208, 94, 0.6);
+      opacity: 1;
+    }
+    #voice-hint {
+      margin-top: 6px;
+      font-size: 10px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mini-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .mini-toggle input { accent-color: var(--accent); margin: 0; }
+
+    .drawer-foot {
+      border-top: 1px solid var(--line);
+      padding: 8px 12px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    #transition {
+      position: fixed;
+      inset: 0;
+      background: #0b0d12;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 15;
+      transition: opacity 0.22s ease;
+    }
+    #transition.covering { opacity: 1; transition: none; }
+
+    #bubble {
+      position: fixed;
+      left: 50%;
+      bottom: 84px;
+      transform: translateX(-50%) translateY(8px);
+      max-width: min(720px, 78vw);
+      padding: 12px 18px;
+      border-radius: 14px;
+      background: rgba(16, 19, 26, 0.86);
+      border: 1px solid var(--line);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.65;
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+      z-index: 12;
+    }
+    #bubble.visible { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    #expr-select {
+      width: 100%;
+      padding: 5px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      font-size: 11px;
+      outline: none;
+    }
+    #text-lang {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      color: var(--text);
+      font-size: 10px;
+      padding: 1px 4px;
+    }
+    .drawer-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    #zones-btn.on { color: var(--accent); border-color: rgba(106,166,255,.65); background: rgba(106,166,255,.14); }
+
+    #update-modal {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      width: min(720px, 86vw);
+      max-height: 70vh;
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      padding: 16px;
+      border-radius: 14px;
+      background: rgba(16, 19, 26, 0.96);
+      border: 1px solid var(--line);
+      backdrop-filter: blur(10px);
+      z-index: 40;
+    }
+    #update-modal.on { display: flex; }
+    #update-modal .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    #update-bar {
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    #update-bar > i {
+      display: block;
+      height: 100%;
+      width: 0;
+      background: var(--accent);
+      transition: width 0.3s;
+    }
+    #update-log {
+      margin: 0;
+      flex: 1;
+      overflow-y: auto;
+      font-size: 11px;
+      line-height: 1.6;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+
+    #error-toast {
+      position: fixed;
+      left: 50%; bottom: 32px;
+      transform: translateX(-50%);
+      max-width: 80vw;
+      padding: 10px 18px;
+      border-radius: 10px;
+      background: #3a1d22;
+      color: #ff9d9d;
+      font-size: 13px;
+      z-index: 30;
+      display: none;
+    }
+    #error-toast.hint {
+      background: rgba(22, 25, 33, 0.92);
+      color: var(--text);
+      border: 1px solid var(--line);
+    }
+  </style>
+  <!-- Live2DCubismCore script -->
+  <script src = "./Core/live2dcubismcore.js"></script>
+  <!-- Build script -->
+  <script src = "./src/main.ts" type="module"></script>
+</head>
+<body>
+  <div id="bg"></div>
+  <div id="edge-hotzone"></div>
+  <div id="handle"></div>
+
+  <nav id="drawer" aria-label="皮肤与语音">
+    <div class="drawer-head">
+      <div class="brand">AZURE GRAVURE<small>碧蓝航线 · Live2D</small></div>
+      <button id="close-drawer" class="icon-btn" title="收起">×</button>
+    </div>
+
+    <div class="nav-row">
+      <input id="search" type="search" placeholder="搜索角色 / 皮肤" autocomplete="off">
+      <button id="random-btn" title="随机换一个">随机</button>
+    </div>
+
+    <div id="title">—</div>
+
+    <ul id="list"></ul>
+
+    <div class="section">
+      <div class="section-label"><span>动作</span><span id="motion-count"></span></div>
+      <div id="motion-bar"></div>
+      <div class="section-label" style="margin-top:8px"><span>表情</span></div>
+      <select id="expr-select">
+        <option value="">默认</option>
+        <option value="笑颜">笑颜</option>
+        <option value="惊讶">惊讶</option>
+        <option value="害羞">害羞</option>
+      </select>
+    </div>
+
+    <div class="section">
+      <div class="section-label">
+        <span>语音</span>
+        <label class="mini-toggle"><input id="idle-voice" type="checkbox" checked>待机台词</label>
+        <label class="mini-toggle"><input id="part-feedback" type="checkbox" checked>拖动形变</label>
+        <label class="mini-toggle"><input id="follow-drag" type="checkbox">仅拖拽跟随</label>
+        <label class="mini-toggle"><input id="motion-fade" type="checkbox" checked>动作淡化</label>
+      </div>
+      <div id="voice-bar"></div>
+      <div id="voice-hint"></div>
+    </div>
+
+    <div class="drawer-foot">
+      <label class="mini-toggle"><input id="zh-names" type="checkbox" checked>中文名</label>
+      <label class="mini-toggle">文本
+        <select id="text-lang">
+          <option value="zh" selected>中文</option>
+          <option value="ja">日本語</option>
+          <option value="off">关闭</option>
+        </select>
+      </label>
+      <button id="bgm-btn" class="icon-btn" style="width:auto;padding:0 8px;font-size:10px;">BGM</button>
+      <button id="gyro-btn" class="icon-btn" style="width:auto;padding:0 8px;font-size:10px;">陀螺仪</button>
+      <button id="zones-btn" class="icon-btn" style="width:auto;padding:0 8px;font-size:10px;" title="显示/隐藏官方互动命中区与触发方式">触发区</button>
+      <button id="update-btn" class="icon-btn" style="width:auto;padding:0 8px;font-size:10px;">更新素材</button>
+      <span>滚轮缩放 · 双击全屏 · Ctrl+双击复位</span>
+    </div>
+  </nav>
+
+  <div id="transition"></div>
+  <div id="bubble"></div>
+  <div id="update-modal">
+    <div class="head"><span id="update-title">更新模型与语音</span><button id="update-close" class="icon-btn">×</button></div>
+    <div id="update-bar"><i></i></div>
+    <pre id="update-log"></pre>
+  </div>
+  <div id="error-toast"></div>
+</body>
+</html>
