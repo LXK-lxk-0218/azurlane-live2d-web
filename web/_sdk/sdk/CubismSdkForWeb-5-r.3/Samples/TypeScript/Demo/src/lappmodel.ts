@@ -1372,6 +1372,33 @@ export class LAppModel extends CubismUserModel {
     return this._motionSerial;
   }
 
+  /** 自动测试用：立即停止当前动作，便于逐条验证规则派发 */
+  public stopMotions(): void {
+    if (this._model == null) return;
+    this._motionManager.stopAllMotions();
+    this._motionSerial++;
+  }
+
+  /** 自动测试用：模型里真实存在的参数名 / 动作组名 */
+  public getParameterNameList(): string[] {
+    const out: string[] = [];
+    if (this._model == null) return out;
+    const count = this._model.getParameterCount();
+    for (let i = 0; i < count; i++) out.push(this._model.getParameterId(i).getString().s);
+    return out;
+  }
+
+  /** 自动测试用：当前所有参数值快照 */
+  public getParameterSnapshot(): Array<{ id: string; value: number }> {
+    const out: Array<{ id: string; value: number }> = [];
+    if (this._model == null) return out;
+    const count = this._model.getParameterCount();
+    for (let i = 0; i < count; i++) {
+      out.push({ id: this._model.getParameterId(i).getString().s, value: this._model.getParameterValueByIndex(i) });
+    }
+    return out;
+  }
+
   /**
    * model3.json を文字列から読み込む。
    * 素材には HitAreas が無いので、呼び出し側で注入してから渡す。

@@ -238,6 +238,7 @@ export class Gestures {
   /** 井字棋结果：true 为 win=1，false 为 win=0；在 0.5s 后通知 type16。 */
   private xiaqiResult: boolean | undefined;
   private xiaqiDone = false;
+  private debugMotion: { name: string; normalTime: number } | undefined;
   constructor(rules: readonly GestureRule[], host: GestureHost, random = Math.random) {
     this.rules = rules.map(rule => new Rule(rule));
     this.host = host;
@@ -270,6 +271,59 @@ export class Gestures {
     if (!rule) return false;
     this.apply(rule);
     return true;
+  }
+
+  /** 自动测试用：把井字棋棋盘清回初始状态。 */
+  debugResetXiaqi(): void {
+    this.xiaqiDone = false;
+    this.xiaqiResult = undefined;
+    for (const rule of this.rules) {
+      if (rule.type !== DRAG_GAME_XIAQI) continue;
+      rule.setTarget(rule.start);
+      rule.value = rule.start;
+      rule.triggered = false;
+      rule.cooldown = 0;
+    }
+  }
+
+  /** 自动测试用：所有规则的参数值回到初始值（拖动会把值保留在两端）。 */
+  debugResetValues(): void {
+    for (const rule of this.rules) {
+      rule.pressed = false;
+      rule.toStart = undefined;
+      rule.triggered = false;
+      rule.cooldown = 0;
+      rule.from = rule.start;
+      rule.target = rule.start;
+      rule.value = rule.start;
+      rule.dragX = rule.dragY = rule.baseX = rule.baseY = rule.start;
+    }
+    this.pointer = undefined;
+    this.pressedAt = undefined;
+    this.pressHits = [];
+  }
+
+  /** 自动测试用：覆盖当前 idle 与动画进度，用于验证 type 10。 */
+  debugMotionSet(name: string, normalTime: number, idle: number): void {
+    this.debugMotion = { name, normalTime };
+    this.idleIndex = idle;
+  }
+
+  /** 自动测试用：直接派发 listener_data 事件，用于验证 type 7。 */
+  debugListener(type: number, name: string | number): void {
+    this.listenerEvent(type, name);
+  }
+
+  /** 自动测试用：读取每条规则的当前值/目标/按下状态。 */
+  debugValues(): Array<{ id: number; parameter: string; mode: number; value: number; target: number; pressed: boolean }> {
+    return this.rules.map(rule => ({
+      id: rule.data.id,
+      parameter: rule.data.parameter ?? '',
+      mode: rule.mode,
+      value: rule.value,
+      target: rule.target,
+      pressed: rule.pressed,
+    }));
   }
   /** An action a rule started is still playing; other taps wait for it like they do in the game. */
   busy() {
@@ -339,7 +393,7 @@ export class Gestures {
   }
 
   step(dt: number) {
-    const info = this.host.motionInfo?.();
+    const info = this.debugMotion ?? this.host.motionInfo?.();
     this.stateName = info?.name ?? '';
     this.normalTime = info?.normalTime ?? 0;
     const playing = this.host.playing();
@@ -388,6 +442,8 @@ export class Gestures {
   }
   /** Whether applying the plan does anything at all. */
   private changes(rule: Rule, plan: Plan, playing: string | undefined) {
+    // type 6 / relation 103：参数由 action_list 序号驱动，点击本身就会改变数值。
+    if (rule.relations.some(relation => relation.data.type === 103)) return true;
     if (rule.type === DRAG_GAME_XIAQI) {
       if (this.xiaqiResult !== undefined || this.xiaqiDone) return false;
       const drags = this.rules.filter(item => item.type === DRAG_GAME_XIAQI);

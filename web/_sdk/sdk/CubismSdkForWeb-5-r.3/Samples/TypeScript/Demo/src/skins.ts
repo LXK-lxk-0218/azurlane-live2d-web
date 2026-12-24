@@ -673,6 +673,7 @@ function bindGestures(): void {
 
 
 
+
     // 按住 600ms 不动，就直接触发特殊反应（不用等松手）
 
     longPressTimer = window.setTimeout(() => {
@@ -710,6 +711,7 @@ function bindGestures(): void {
       return;
 
     }
+
 
     const dx = event.clientX - downX;
 
@@ -775,6 +777,7 @@ function bindGestures(): void {
 
     }
 
+
     finish();
 
 
@@ -814,6 +817,7 @@ function bindGestures(): void {
       shipL2D.endCircle();
 
     }
+
 
     finish();
 

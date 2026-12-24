@@ -98,6 +98,7 @@ let lastListenerValues = new Map<string, number>();
 
 /** 非 ougen_8：官方 ship_l2d Gestures 状态机（按官方语义处理重复规则/条件/按住/参数等） */
 let officialGestures: Gestures | null = null;
+let officialRows: any[] = [];
 let officialGestureRaf = 0;
 let officialGestureLastTs = 0;
 let officialGestureBoundModel: LAppModel | null = null;
@@ -116,6 +117,7 @@ interface CircleTracker {
   startedAt: number;
 }
 let circle: CircleTracker | null = null;
+
 
 /* ---------------- 主行为 / 次级行为队列 ----------------
  * 初级行为（动作）播放期间，后续点击、圈划、参数监听都只入队；
@@ -633,7 +635,7 @@ function resetQueue(reason: string): void {
   log('queue-reset', reason);
 }
 
-function applyParameter(model: LAppModel, name: string, value: number): number {
+function applyParameter(model: LAppModel, name: string, value: number, notifyListeners = true): number {
   // 参数变化可能把某些圈划热区移出画面；先刷新「最后可见位置」缓存，隐藏后仍可按原位置命中。
   getScreenQuads();
   const min = model.getParameterMinimumByName(name);
@@ -642,7 +644,7 @@ function applyParameter(model: LAppModel, name: string, value: number): number {
   model.setParameterOverride(name, next);
   log('param', `${name} = ${next}`);
   notify('', { type: 'parameter', name, value: next });
-  checkListeners(model, name, next);
+  if (notifyListeners) checkListeners(model, name, next);
   return next;
 }
 
@@ -823,6 +825,20 @@ export function endCircle(): boolean {
   }
   suppressTapUntil = now + 800;
   return true;
+}
+
+/** 自动测试用：立即结束当前初级动作并清空队列，便于逐条验证规则 */
+export function abortAction(): void {
+  if (busy) {
+    clearBusyTimers(busy);
+    busy = null;
+  }
+  queue = [];
+  heldGroup = '';
+  circle = null;
+  suppressTapUntil = 0;
+  modelProvider?.()?.stopMotions();
+  officialGestures?.cancel();
 }
 
 function createOverlay(): void {
@@ -1105,6 +1121,7 @@ function currentMotionInfo(): { name: string; normalTime: number } {
 function startOfficialGestures(rows: any[]): void {
   stopOfficialGestures();
   if (activeAsset === 'ougen_8' || rows.length === 0) return;
+  officialRows = rows;
   const gestures = new Gestures(rows as GestureRule[], {
     has: (action) => {
       const model = modelProvider?.();
@@ -1364,12 +1381,30 @@ export function exposeDebugApi(): void {
     rules: () =>
       rules.map((r) => ({
         key: r.key,
+        id: Number(r.key),
         drawable: r.drawable,
         action: r.action,
+        actionOptions: r.actionOptions,
         parameter: r.parameter,
         circle: r.circle,
         range: r.range,
         mode: r.mode,
+        type: Number((r.raw && r.raw.action_trigger && r.raw.action_trigger.type) ?? 0) || 0,
+        target: r.raw && r.raw.action_trigger ? r.raw.action_trigger.target : undefined,
+        offsetX: Number((r.raw && r.raw.offset_x) ?? 0) || 0,
+        offsetY: Number((r.raw && r.raw.offset_y) ?? 0) || 0,
+        listener: r.listener.length > 0,
+        listenerActions: r.listener.reduce((acc: string[], item) => acc.concat(item.actions), [] as string[]),
+        activeIdle: r.idle,
+        activeIgnore: r.ignore,
+        trigParameter: String((r.raw && r.raw.action_trigger && r.raw.action_trigger.parameter) ?? ''),
+        listenerType: Number((r.raw && r.raw.listener_data && r.raw.listener_data.type) ?? 0) || 0,
+        triggerIndex: Number((r.raw && r.raw.action_trigger && r.raw.action_trigger.trigger_index) ?? -1),
+        triggerName: String((r.raw && r.raw.action_trigger && r.raw.action_trigger.trigger_name) ?? ''),
+        parameterRange: (r.raw && r.raw.action_trigger && r.raw.action_trigger.parameter_range) || null,
+        relationNames: ((r.raw && r.raw.relation_parameter && r.raw.relation_parameter.list) || []).map(
+          (item: any) => String(item && item.name)
+        ),
       })),
     quads: getScreenQuads,
     logs: getLogs,
@@ -1407,6 +1442,31 @@ export function exposeDebugApi(): void {
     gestureCancel: cancelOfficialPress,
     officialAllows: (action: string) => officialGestures?.allows(action) ?? true,
     officialApplyById: (id: number) => officialGestures?.debugApply(id) ?? false,
+    officialResetXiaqi: () => officialGestures?.debugResetXiaqi(),
+    officialResetValues: () => officialGestures?.debugResetValues(),
+    officialValues: () => officialGestures?.debugValues(),
+    officialRebuild: () => {
+      if (officialRows.length) startOfficialGestures(officialRows);
+    },
+    dragSimStart: (drawable: string) => {
+      officialGestures?.press([drawable], { x: 0, y: 0 }, performance.now() / 1000);
+    },
+    dragSimMove: (x: number, y: number) => officialGestures?.move({ x, y }),
+    dragSimEnd: () => officialGestures?.release({ x: 0, y: 0 }, performance.now() / 1000),
+    tapSim: (drawable: string) => {
+      if (!officialGestures) return;
+      const now = performance.now() / 1000;
+      officialGestures.press([drawable], { x: 0, y: 0 }, now);
+      officialGestures.release({ x: 0, y: 0 }, now);
+    },
+    officialMotionSet: (name: string, normalTime: number, idle: number) =>
+      officialGestures?.debugMotionSet(name, normalTime, idle),
+    officialListener: (type: number, name: string) => officialGestures?.debugListener(type, name),
+    clearOverrides: () => modelProvider?.()?.clearParameterOverrides(),
+    paramNames: () => modelProvider?.()?.getParameterNameList() ?? [],
+    paramSnapshot: () => modelProvider?.()?.getParameterSnapshot() ?? [],
+    motionGroups: () => modelProvider?.()?.getMotionGroups() ?? [],
+    abort: abortAction,
     primary: () =>
       busy
         ? {
