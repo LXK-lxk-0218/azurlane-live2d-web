@@ -45,6 +45,11 @@ export interface ScreenQuad {
   center: { x: number; y: number };
   /** 当前模型姿态下四边形是否落在可视画布内（很多官方命中片被 moc3 停在画外） */
   onScreen: boolean;
+  /** 调试：实时网格（未经粘性缓存替换）的屏幕顶点/是否在画布内 */
+  livePoints?: Array<{ x: number; y: number }>;
+  liveOnScreen?: boolean;
+  /** 调试：本条四边形是否来自 Drag15/16 的最后可见位置缓存（而非实时网格） */
+  usingCache?: boolean;
 }
 
 export interface InteractionLog {
@@ -110,6 +115,8 @@ let overlay: HTMLCanvasElement | null = null;
 let legend: HTMLElement | null = null;
 let rafId = 0;
 let lastHit: ShipL2DRule | null = null;
+/** 被动作曲线覆盖的监听写入：等动作播完再落值，避免图案在开头就整块出现 */
+const pendingListeners = new Map<string, number>();
 
 interface CircleTracker {
   rule: ShipL2DRule;
@@ -117,6 +124,14 @@ interface CircleTracker {
   startedAt: number;
 }
 let circle: CircleTracker | null = null;
+
+/** ougen_8 旧交互：offset_x/offset_y 型拖动参数（TouchDrag20 → MoveCamera） */
+interface ParamDragTracker {
+  rule: ShipL2DRule;
+  startGame: Point;
+  startValue: number;
+}
+let paramDrag: ParamDragTracker | null = null;
 
 
 /* ---------------- 主行为 / 次级行为队列 ----------------
@@ -153,10 +168,34 @@ let motionStateName = 'idle';
 let motionStateStartedAt = 0;
 let motionStateDuration = 0;
 /**
- * 圈划热区（如 Drag15/Drag16）的 drawable 会随着服饰参数被移到画外。
- * 记录它们最后一次完整可见时的屏幕四边形，隐藏时沿用该位置，保证仍可再次圈划。
+ * 圈划热区（Drag15/Drag16）的 drawable 在 Stock1/Stock2 切换后会被移到画外。
+ * 不能缓存死屏幕坐标：那样模型摇摆、滚轮缩放、窗口/全屏尺寸变化后橙色框会留在原地。
+ * 这里记录「最后一次完整可见时的四边形」+ 同一时刻若干活体锚点 drawable 的屏幕外接框；
+ * 隐藏期间每帧用锚点当前的位移/缩放把缓存四边形重新映射到屏幕，保证橙色框与命中区跟着模型走。
  */
-const lastCircleQuads = new Map<string, Array<{ x: number; y: number }>>();
+interface StickyAnchorFrame { cx: number; cy: number; w: number; h: number; }
+interface StickyQuadCache {
+  points: Array<{ x: number; y: number }>;
+  anchors: Record<string, StickyAnchorFrame>;
+}
+const lastCircleQuads = new Map<string, StickyQuadCache>();
+
+/**
+ * 每个玩法状态里，与 Drag15/16 同动的活体锚点（按优先级）。
+ * - idle：Drag15 与 Drag16 彼此刚性同动；两者都隐藏时用 ArtMesh239（腰臀处一直显示的窄带网格，实测与二者零偏差同动）。
+ * - idle9：Drag15/16 轨迹不同，分别用同属身体变形的 ArtMesh827/839、ArtMesh829 作锚点
+ *   （这些网格即使透明度被服饰参数切为 0，顶点仍由同一套形变驱动、不会被停到画外）。
+ */
+const STICKY_ANCHOR_CHAIN: Record<string, Record<string, string[]>> = {
+  idle: {
+    TouchDrag15: ['TouchDrag16', 'ArtMesh239'],
+    TouchDrag16: ['TouchDrag15', 'ArtMesh239'],
+  },
+  idle9: {
+    TouchDrag15: ['ArtMesh827', 'ArtMesh839'],
+    TouchDrag16: ['ArtMesh829'],
+  },
+};
 /** 首轮进入状态 idle 时，先把手型参数切到 idle 目标，避免身体交叉淡化时手部晚出现 */
 const HAND_SYNC_PARAMS = ['Param31', 'Param163'];
 let handSyncTimer = 0;
@@ -224,8 +263,98 @@ function projectPoint(
 
 /** 规则对应的屏幕四边形；用于调试叠加层与自动测试 */
 /** Drag15/16 的圈划网格会被 Stock1/Stock2 参数移到画外；只有这两个热区沿用最后可见位置。 */
+/** Cubism 四边形顶点顺序可能是 TR/TL/BR/BL（交叉），射线法前先按角度排成凸环 */
+function orderRing(points: Array<{ x: number; y: number }>): Array<{ x: number; y: number }> {
+  if (points.length < 4) return points;
+  const cx = points.reduce((a, p2) => a + p2.x, 0) / points.length;
+  const cy = points.reduce((a, p2) => a + p2.y, 0) / points.length;
+  return points.slice().sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+}
+
+function pointInPolygon(points: Array<{ x: number; y: number }>, x: number, y: number): boolean {
+  const ring = orderRing(points);
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i].x, yi = ring[i].y, xj = ring[j].x, yj = ring[j].y;
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
 function isStickyCircleRule(rule: ShipL2DRule): boolean {
   return rule.drawable === 'TouchDrag15' || rule.drawable === 'TouchDrag16';
+}
+
+/** 取一个活体锚点 drawable 当前的屏幕外接框；被参数停到画外/顶点异常时返回 null */
+function getAnchorFrame(
+  model: LAppModel,
+  view: LAppView,
+  projection: CubismMatrix44,
+  drawable: string
+): StickyAnchorFrame | null {
+  const local = model.getDrawableQuadByName(drawable);
+  if (local.length < 3) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of local) {
+    // 被移出画面的网格 raw 顶点会停在 ±数百/±数万；正常参与形变的顶点都在模型坐标原点附近
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+    if (Math.abs(p.x) > 100 || Math.abs(p.y) > 100) return null;
+    const s = projectPoint(projection, view, p.x, p.y);
+    if (!Number.isFinite(s.x) || !Number.isFinite(s.y)) return null;
+    if (s.x < minX) minX = s.x;
+    if (s.x > maxX) maxX = s.x;
+    if (s.y < minY) minY = s.y;
+    if (s.y > maxY) maxY = s.y;
+  }
+  const w = maxX - minX;
+  const h = maxY - minY;
+  if (!(w > 0.2) || !(h > 0.2)) return null;
+  return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, w, h };
+}
+
+/** 某一玩法状态下、某条粘性规则可用的锚点参考框（缓存更新时与目标四边形同一时刻采集） */
+function collectStickyAnchors(
+  model: LAppModel,
+  view: LAppView,
+  projection: CubismMatrix44,
+  drawable: string
+): Record<string, StickyAnchorFrame> {
+  const out: Record<string, StickyAnchorFrame> = {};
+  const chain = STICKY_ANCHOR_CHAIN[previousStateIdleGroup]?.[drawable] ?? [];
+  for (const id of chain) {
+    const frame = getAnchorFrame(model, view, projection, id);
+    if (frame) out[id] = frame;
+  }
+  return out;
+}
+
+/**
+ * 目标网格被服饰参数藏起来时，把缓存的四边形用锚点从「缓存时刻」映射到「当前时刻」：
+ * 平移随模型摇摆、缩放随滚轮/窗口尺寸变化。没有可用锚点时返回 null（宁可不画，也不画错位置）。
+ */
+function resolveStickyPoints(
+  model: LAppModel,
+  view: LAppView,
+  projection: CubismMatrix44,
+  rule: ShipL2DRule
+): Array<{ x: number; y: number }> | null {
+  const cached = lastCircleQuads.get(`${previousStateIdleGroup}:${rule.key}`);
+  if (!cached || cached.points.length < 3 || !rule.drawable) return null;
+  const chain = STICKY_ANCHOR_CHAIN[previousStateIdleGroup]?.[rule.drawable] ?? [];
+  for (const id of chain) {
+    const ref = cached.anchors[id];
+    if (!ref) continue;
+    const cur = getAnchorFrame(model, view, projection, id);
+    if (!cur) continue;
+    const sx = cur.w / ref.w;
+    const sy = cur.h / ref.h;
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || sx < 0.02 || sx > 50 || sy < 0.02 || sy > 50) continue;
+    return cached.points.map((p) => ({
+      x: cur.cx + (p.x - ref.cx) * sx,
+      y: cur.cy + (p.y - ref.cy) * sy,
+    }));
+  }
+  return null;
 }
 
 export function getScreenQuads(): ScreenQuad[] {
@@ -246,23 +375,35 @@ export function getScreenQuads(): ScreenQuad[] {
     const inView = (p: { x: number; y: number }) =>
       p.x >= -2 && p.x <= vw + 2 && p.y >= -2 && p.y <= vh + 2;
     let points = livePoints;
-    let onScreen = livePoints.some(inView);
+    const liveOnScreen = livePoints.some(inView);
+    let onScreen = liveOnScreen;
+    let usingCache = false;
     if (isStickyCircleRule(rule)) {
       // 只在完整可见时更新缓存：避免隐藏过程中把飞向画外的中间坐标记下来。
       // 按当前状态 idle 分组缓存：Drag15/16 只在本来就有它们的状态里可用，
       // 不能把默认 idle 的旧位置带到 idle7 等其他状态。
       const cacheKey = `${previousStateIdleGroup}:${rule.key}`;
-      if (!busy && livePoints.every(inView)) {
-        lastCircleQuads.set(
-          cacheKey,
-          livePoints.map((p) => ({ x: p.x, y: p.y }))
-        );
+      // 只要实时网格仍参与形变（raw 顶点在模型坐标原点附近）就刷新缓存——
+      // 不要求所有顶点都在视口内：放大后热区可能只露出一部分，甚至暂时被裁到画外，
+      // 它仍是"正确位置"，隐藏后要能靠锚点映射回当前缩放/窗口。
+      // 被服饰参数停到远处的网格 raw 顶点在 ±数百/±数万，不会被误记。
+      const liveGeometry = !busy && local.every(
+        (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Math.abs(p.x) <= 100 && Math.abs(p.y) <= 100
+      );
+      if (liveGeometry) {
+        // 缓存目标四边形的同时，记录同一时刻各锚点的屏幕外接框
+        lastCircleQuads.set(cacheKey, {
+          points: livePoints.map((p) => ({ x: p.x, y: p.y })),
+          anchors: collectStickyAnchors(model, view, projection, rule.drawable),
+        });
       }
       if (!onScreen && !busy) {
-        const cached = lastCircleQuads.get(cacheKey);
-        if (cached && cached.length >= 3) {
-          points = cached.map((p) => ({ x: p.x, y: p.y }));
-          onScreen = true;
+        // 被服饰参数隐藏：用锚点把缓存四边形映射到当前姿态/当前缩放/当前窗口尺寸
+        const ghost = resolveStickyPoints(model, view, projection, rule);
+        if (ghost && ghost.length >= 3) {
+          points = ghost;
+          onScreen = ghost.some(inView);
+          usingCache = true;
         }
       }
     }
@@ -279,6 +420,9 @@ export function getScreenQuads(): ScreenQuad[] {
       points,
       center,
       onScreen,
+      livePoints,
+      liveOnScreen,
+      usingCache,
     });
   }
   return out;
@@ -316,26 +460,17 @@ export function hitTestAtClient(
   const p = view.screenToViewPoint(clientX, clientY);
   const direct = hitTestAtView(model, p.x, p.y);
   if (direct) return direct;
-  // 圈划热区的网格被服饰参数隐藏（移到画外）后，按最后一次可见的四边形兜底命中。
+  // 圈划热区的网格被服饰参数隐藏（移到画外）后，按「缓存的最后可见四边形 + 锚点映射到当前」兜底命中。
   let best: ShipL2DRule | null = null;
   let bestOrder = -1;
+  const projection = busy ? null : buildProjection(model, view);
   for (const rule of rules) {
+    if (busy || !projection) break;
     if (!isStickyCircleRule(rule) || !rule.drawable) continue;
-    if (busy) continue;
-    const cached = lastCircleQuads.get(`${previousStateIdleGroup}:${rule.key}`);
-    if (!cached || cached.length < 3) continue;
-    // 射线法判断点是否在多边形内。
-    let inside = false;
-    for (let i = 0, j = cached.length - 1; i < cached.length; j = i++) {
-      const xi = cached[i].x;
-      const yi = cached[i].y;
-      const xj = cached[j].x;
-      const yj = cached[j].y;
-      if (yi > clientY !== yj > clientY && clientX < ((xj - xi) * (clientY - yi)) / (yj - yi) + xi) {
-        inside = !inside;
-      }
-    }
-    if (!inside) continue;
+    const ghost = resolveStickyPoints(model, view, projection, rule);
+    if (!ghost || ghost.length < 3) continue;
+    // 射线法判断点是否在多边形内（先按角度排成凸环，顶点顺序可能是交叉的）。
+    if (!pointInPolygon(ghost, clientX, clientY)) continue;
     const order = model.getDrawableRenderOrderByName(rule.drawable);
     if (order >= bestOrder) {
       bestOrder = order;
@@ -374,6 +509,14 @@ function finishPrimary(token: number, reason: string): void {
   const b = busy;
   clearBusyTimers(b);
   busy = null;
+  // 动作曲线播完后再写入监听目标值（图案保持在最终状态）
+  if (pendingListeners.size > 0) {
+    const model = modelProvider?.();
+    if (model) {
+      pendingListeners.forEach((value, name) => applyParameter(model, name, value, false));
+    }
+    pendingListeners.clear();
+  }
   heldGroup = b.group;
   // 不自动回 idle：停在动作的最终姿态，持续显示新状态对应的命中区
   modelProvider?.()?.setHoldPose(true);
@@ -404,7 +547,12 @@ function startStateIdle(group: string, token: number, restart: boolean = false):
   const current = modelProvider?.();
   if (!current || !current.isReady()) return;
   const idleGroup = stateIdleGroup(group);
+  const idleChanged = previousStateIdleGroup !== idleGroup;
   previousStateIdleGroup = idleGroup;
+  if (idleChanged && activeAsset === 'ougen_8') {
+    resetMoveCameraOnIdle(current);
+    applyListeners(current, 3, Number(idleGroup.replace('idle', '')) || 0);
+  }
   void current.fetchMotionDuration(idleGroup).then((rawDuration) => {
     if (busy || busyToken !== token || heldGroup !== group) return;
     const duration = rawDuration > 0 ? rawDuration : 8;
@@ -548,6 +696,7 @@ function startActionNow(
     }
   }, 120);
   log(fromQueue ? 'action-queued-start' : 'action', group);
+  if (activeAsset === 'ougen_8') applyListeners(model, 1, group);
   window.dispatchEvent(
     new CustomEvent('azuregravure:voice', { detail: { group } })
   );
@@ -614,8 +763,49 @@ export function requestAction(
   group: string
 ): boolean {
   if (!active || !model || !group) return false;
+  // 进入官方玩法类行为后，通用触摸兜底（空白点击/长按触发的 torch_*、touch_*）一律吞掉：
+  // 返回 true 但不播动作，调用方也就不会退回 model.startRandomMotion。
+  // 初始界面（默认 idle、还未触发任何玩法行为）不屏蔽，保持原来的通用触摸反应。
+  if (isGenericTouchGroup(group) && isInGameplayBehavior()) {
+    log('generic-suppressed', `${group} (official gameplay active)`);
+    return true;
+  }
   playAction(model, group);
   return true;
+}
+
+/**
+ * 通用触摸兜底动作（不是官方互动表里的行为）。
+ * 官方表里的 action 只有 touch_idle* / touch_drag* / idle，不包含这些名字。
+ * 同时覆盖 torch_*（需求里点名的三个）与旧版通用触摸 touch_*。
+ */
+const GENERIC_TOUCH_GROUPS = new Set([
+  'torch_hand',
+  'torch_body',
+  'torch_special',
+  'touch_hand',
+  'touch_head',
+  'touch_body',
+  'touch_special',
+]);
+export function isGenericTouchGroup(group: string): boolean {
+  return GENERIC_TOUCH_GROUPS.has(group) || /^(torch|touch)_(hand|head|body|special)(_ex)?$/.test(group);
+}
+
+/**
+ * 是否已经离开「初始界面」，进入了官方玩法类行为：
+ * - ougen_8：官方初级动作播放中（busy），或当前已处于 idle2..idle13 等玩法状态（previousStateIdleGroup ≠ idle），
+ *   或 motionStateName 仍是动作名（刚播完、尚未切回状态 idle 的过渡帧）。
+ *   刚进页面/回到默认 idle 时 motionStateName === 'idle' 且 previousStateIdleGroup === 'idle' → 初始界面。
+ * - 其他已接入官方 Gestures 的模型：状态机 idleIndex ≠ 0 或官方规则启动的动作正在播放。
+ * 初始界面上通用触摸兜底（torch_* / touch_*）保持原来的可用状态，不屏蔽。
+ */
+export function isInGameplayBehavior(): boolean {
+  if (!active) return false;
+  if (activeAsset === 'ougen_8') {
+    return !!busy || previousStateIdleGroup !== 'idle' || (!!motionStateName && motionStateName !== 'idle');
+  }
+  return !!officialGestures && officialGestures.inGameplay();
 }
 
 function resetQueue(reason: string): void {
@@ -625,6 +815,8 @@ function resetQueue(reason: string): void {
   }
   queue = [];
   circle = null;
+  pendingListeners.clear();
+  paramDrag = null;
   motionStateName = 'idle';
   motionStateStartedAt = 0;
   motionStateDuration = 0;
@@ -633,6 +825,19 @@ function resetQueue(reason: string): void {
   lastCircleQuads.clear();
   modelProvider?.()?.setSuppressTransitionBlack(false);
   log('queue-reset', reason);
+}
+
+/** MoveCamera 的 revert_idle_index=1：idle 状态变化时回到 start_value */
+function resetMoveCameraOnIdle(model: LAppModel): void {
+  const rule = rules.find((item) => item.parameter === 'MoveCamera');
+  if (!rule) return;
+  const revert = rule.raw && rule.raw.revert_idle_index;
+  if (revert !== '1' && revert !== 1 && revert !== true) return;
+  const start = Number(rule.raw && rule.raw.start_value) || 0;
+  // 官方语义：MoveCamera 只是模型参数，由 moc3 内部驱动镜头运动；
+  // 不能再平移整个视图矩阵，否则会与模型自身的镜头位移叠加、把画面推出画布。
+  applyParameter(model, 'MoveCamera', start);
+  log('camera-reset', `idle changed -> ${start}`);
 }
 
 function applyParameter(model: LAppModel, name: string, value: number, notifyListeners = true): number {
@@ -644,7 +849,7 @@ function applyParameter(model: LAppModel, name: string, value: number, notifyLis
   model.setParameterOverride(name, next);
   log('param', `${name} = ${next}`);
   notify('', { type: 'parameter', name, value: next });
-  if (notifyListeners) checkListeners(model, name, next);
+  void notifyListeners;
   return next;
 }
 
@@ -663,18 +868,41 @@ function toggleParameter(model: LAppModel, rule: ShipL2DRule): number {
   return applyParameter(model, name, next);
 }
 
-function checkListeners(model: LAppModel, name: string, value: number): void {
+/**
+ * 官方 listener_data：事件（1=动作开始 2=部位点击 3=切换 idle）→ 修改参数。
+ * change 条目形如 [op, [事件名...], 数值]：op 1 累加、op 2 直接赋值。
+ */
+function applyListeners(model: LAppModel, type: number, name: string | number): void {
   for (const rule of rules) {
-    if (rule.parameter !== name || rule.listener.length === 0) continue;
-    for (const item of rule.listener) {
-      if (Math.abs(value - item.value) > 0.01) continue;
-      const key = `${rule.key}:${item.value}`;
-      if (lastListenerValues.get(key) === value) continue;
-      lastListenerValues.set(key, value);
-      for (const action of item.actions) {
-        playAction(model, action);
-        log('listener', `${name} -> ${action}`);
+    const data = rule.raw && rule.raw.listener_data;
+    if (!data || data.type !== type || !Array.isArray(data.change)) continue;
+    const parameter = rule.parameter;
+    if (!parameter) continue;
+    for (const item of data.change) {
+      if (!Array.isArray(item) || item.length < 3) continue;
+      const op = Number(item[0]);
+      const names = item[1];
+      const value = Number(item[2]);
+      if (!Array.isArray(names) || !isFinite(value)) continue;
+      let hit = false;
+      for (const candidate of names) {
+        if (typeof name === 'number' ? Number(candidate) === name : String(candidate) === name) hit = true;
       }
+      if (!hit) continue;
+      // 动作曲线本身会逐帧把这个参数推到目标值；此时再用 override 直接写终值，
+      // 会让图案在动作一开始就完整出现（Idle11/12 的星纹、吻痕就是这样）。
+      // 官方是参数随时间变化，所以这种情况交给动作曲线负责。
+      if (type === 1 && model.motionAnimatesParameter(parameter)) {
+        // 动作曲线负责渐变，结束后再落到目标值，图案才会“随动画出现”并保持
+        const current = model.getParameterValueByName(parameter);
+        pendingListeners.set(parameter, op === 1 ? current + value : value);
+        log('listener-defer', `${type}:${name} -> ${parameter} (动作结束后落值)`);
+        continue;
+      }
+      const current = model.getParameterValueByName(parameter);
+      const next = op === 1 ? current + value : value;
+      applyParameter(model, parameter, next, false);
+      log('listener', `${type}:${name} -> ${parameter}=${next}`);
     }
   }
 }
@@ -683,30 +911,83 @@ function checkListeners(model: LAppModel, name: string, value: number): void {
  * 处理一次点击；命中官方规则时返回 true，调用方不再走三热区兜底。
  * 注意：圈划开关的点击只提示，不切换，必须真的圈划。
  */
+/** 隐藏热区（Drag15/16 被参数移到画外）：按锚点映射后的当前四边形命中；返回命中的规则 */
+function stickyRuleAtView(model: LAppModel, view: LAppView, viewX: number, viewY: number): ShipL2DRule | null {
+  if (busy) return null;
+  const projection = buildProjection(model, view);
+  if (!projection) return null;
+  const client = view.viewToScreenPoint(viewX, viewY);
+  let best: ShipL2DRule | null = null;
+  let bestOrder = -1;
+  for (const rule of rules) {
+    if (!isStickyCircleRule(rule) || !rule.drawable) continue;
+    const ghost = resolveStickyPoints(model, view, projection, rule);
+    if (!ghost || ghost.length < 3) continue;
+    if (!pointInPolygon(ghost, client.x, client.y)) continue;
+    const order = model.getDrawableRenderOrderByName(rule.drawable);
+    if (order >= bestOrder) { bestOrder = order; best = rule; }
+  }
+  return best;
+}
+
 export function handleTap(model: LAppModel | undefined, x: number, y: number): boolean {
   if (!active || !model) return false;
   // 非 ougen_8 统一由官方 Gestures 在 pointerdown/move/up 中处理；
   // LAppView.onTap 仍会回调这里，直接消费掉，避免与旧逻辑双触发。
   if (activeAsset !== 'ougen_8') return true;
+  // 按住拖动参数（Drag20 → MoveCamera）期间，canvas 的 mouseup 会先于 window 的 pointerup
+  // 走到这里；此时拖动还没结束，不能把它当成一次点击去切换参数/播动作。
+  if (paramDrag) {
+    log('tap-suppressed', 'param drag');
+    return true;
+  }
   if (performance.now() < suppressTapUntil) {
     suppressTapUntil = 0;
     log('tap-suppressed', 'circle gesture');
     return true;
   }
-  const rule = hitTestAtView(model, x, y);
-  if (!rule) return false;
+  let rule = hitTestAtView(model, x, y);
+  if (!rule) {
+    // 隐藏热区：命中“最后可见位置”时按该规则处理，既不落回通用 touch_body，
+    // 也让 Drag15/16 在被另一套服饰参数移出画面后仍可点击切换（交互上不再互斥）。
+    const view = viewProvider?.();
+    const hidden = view ? stickyRuleAtView(model, view, x, y) : null;
+    // 玩法状态（idle2..13 / 动作播放中）：点在没有命中任何规则的位置时什么都不做，
+    // 不能再落回通用的 torch_* / touch_* 触摸兜底动作。
+    // 初始界面：返回 false，交回通用的三热区/部位兜底，保持初始界面的触摸反应。
+    if (!hidden) {
+      log('tap-empty', isInGameplayBehavior() ? 'no official rule at point' : 'initial screen -> generic fallback');
+      return isInGameplayBehavior();
+    }
+    rule = hidden;
+    lastHit = rule;
+    log('hit-hidden', `${rule.drawable} -> ${rule.parameter}`);
+    if (rule.circle) {
+      // 橙色圈划热区（含被服饰参数隐藏的 Drag15/16）：单击只提示，不切换。
+      // 必须按住绕一圈：pointerdown 由 beginCircle 接管，绕圈后松手由 endCircle 切换。
+      log('circle-hint', `${rule.drawable} 单击不切换，需按住绕圈`);
+      return true;
+    }
+    if (rule.parameter) {
+      if (busy) {
+        enqueueParam(rule);
+        return true;
+      }
+      const value = toggleParameter(model, rule);
+      notify(`切换 ${rule.parameter} → ${value}`, { type: 'param', drawable: rule.drawable, parameter: rule.parameter, value });
+      return true;
+    }
+    return true;
+  }
   lastHit = rule;
   log(
     'hit',
     `${rule.drawable} ${rule.circle ? `(circle ${rule.parameter})` : rule.action ? `-> ${rule.action}` : `(param ${rule.parameter})`}`
   );
   if (rule.circle) {
-    log('circle-required', rule.parameter);
-    notify(`圈划 ${rule.drawable} 切换 ${rule.parameter}`, {
-      type: 'hint',
-      drawable: rule.drawable,
-      parameter: rule.parameter,
-    });
+    // 橙色框 = 按住绕圈：单击只给提示，绝不切换参数。
+    // 真正切换走 beginCircle（按下）→ updateCircle（绕圈轨迹）→ endCircle（松手按累计角度判定）。
+    log('circle-hint', `${rule.drawable} 单击不切换，需按住绕圈`);
     return true;
   }
   if (rule.action) {
@@ -714,6 +995,7 @@ export function handleTap(model: LAppModel | undefined, x: number, y: number): b
     const action = rule.actionOptions.length
       ? rule.actionOptions[Math.floor(Math.random() * rule.actionOptions.length)]
       : rule.action;
+    if (activeAsset === 'ougen_8') applyListeners(model, 2, rule.drawable);
     playAction(model, action);
     return true;
   }
@@ -736,6 +1018,8 @@ export function beginCircle(
   clientY: number
 ): boolean {
   if (!active || !model || !view) return false;
+  // 橙色圈划热区：指针按下即由 beginCircle 接管，绕圈后松手才切换参数。
+  // （非 ougen_8 已接入官方 Gestures 的模型由 beginOfficialPress 先行接管，不会走到这里。）
   const rule = hitTestAtClient(model, view, clientX, clientY);
   if (!rule || !rule.circle || !rule.drawable) return false;
   const quads = getScreenQuads();
@@ -800,13 +1084,11 @@ export function endCircle(): boolean {
     coversAllQuadrants = posX && negX && posY && negY;
   }
   circle = null;
-  // 允许 3/4 圈（真实手势常被事件合并吃掉几十度）；
-  // 若事件丢失导致角度累计偏小，只要轨迹同时覆盖质心四个象限且超过约半圈也认。
-  // 直线/普通拖拽不会同时满足覆盖四象限 + 角度 > 1.02π。
-  if (
-    Math.abs(total) >= Math.PI * 1.4 ||
-    (coversAllQuadrants && Math.abs(total) >= Math.PI * 1.02)
-  ) {
+  // 必须真正绕了接近一整圈才切换：约 315° 以上，且轨迹覆盖质心四个象限。
+  // 旧逻辑的兜底（覆盖四象限 + 半圈）会把"只画半圈"误判成圈划成功——
+  // 半圆弧相对自身质心也能扫过约 245°，所以不能再用半圈阈值。
+  // 完整的 360° 绕圈累计约 2π，留 45° 余量吸收采样间隔/手抖；直线、半圈、原地点按都不满足。
+  if (coversAllQuadrants && Math.abs(total) >= Math.PI * 1.75) {
     const model = modelProvider?.();
     if (model) {
       if (busy) {
@@ -825,6 +1107,66 @@ export function endCircle(): boolean {
   }
   suppressTapUntil = now + 800;
   return true;
+}
+
+/** ougen_8：按下带 offset_x/offset_y 的参数规则（TouchDrag20 → MoveCamera）开始拖动 */
+export function beginParamDrag(
+  model: LAppModel | undefined,
+  view: LAppView | undefined,
+  clientX: number,
+  clientY: number
+): boolean {
+  if (!active || activeAsset !== 'ougen_8' || !model || !view || busy) return false;
+  const rule = hitTestAtClient(model, view, clientX, clientY);
+  if (!rule || rule.circle || !rule.drawable || !rule.parameter) return false;
+  const raw = rule.raw || {};
+  const offsetX = Number(raw.offset_x) || 0;
+  const offsetY = Number(raw.offset_y) || 0;
+  if (!offsetX && !offsetY) return false;
+  paramDrag = {
+    rule,
+    startGame: toGamePoint(clientX, clientY),
+    startValue: model.getParameterValueByName(rule.parameter),
+  };
+  suppressTapUntil = performance.now() + 3000;
+  lastHit = rule;
+  log('drag-start', `${rule.drawable} ${rule.parameter}=${paramDrag.startValue}`);
+  return true;
+}
+
+export function updateParamDrag(model: LAppModel | undefined, clientX: number, clientY: number): void {
+  if (!paramDrag || !model) return;
+  const rule = paramDrag.rule;
+  const raw = rule.raw || {};
+  const offsetX = Number(raw.offset_x) || 0;
+  const offsetY = Number(raw.offset_y) || 0;
+  const game = toGamePoint(clientX, clientY);
+  let value = paramDrag.startValue;
+  if (offsetX) value += (game.x - paramDrag.startGame.x) / offsetX;
+  else if (offsetY) value += (game.y - paramDrag.startGame.y) / offsetY;
+  if (raw.range_abs === 1) value = Math.abs(value);
+  value = clamp(value, rule.range[0], rule.range[1]);
+  if (Math.abs(value - model.getParameterValueByName(rule.parameter)) < 0.0005) return;
+  // MoveCamera 只写模型参数（官方表：parameter + offset_x + range），不直接改视图矩阵。
+  applyParameter(model, rule.parameter, value);
+}
+
+export function endParamDrag(): boolean {
+  if (!paramDrag) return false;
+  const rule = paramDrag.rule;
+  const value = modelProvider?.()?.getParameterValueByName(rule.parameter) ?? 0;
+  paramDrag = null;
+  suppressTapUntil = performance.now() + 400;
+  log('drag-end', `${rule.parameter}=${value}`);
+  return true;
+}
+
+export function cancelParamDrag(): void {
+  if (!paramDrag) return;
+  const rule = paramDrag.rule;
+  paramDrag = null;
+  suppressTapUntil = performance.now() + 400;
+  log('drag-cancel', `${rule.parameter}`);
 }
 
 /** 自动测试用：立即结束当前初级动作并清空队列，便于逐条验证规则 */
@@ -1332,6 +1674,8 @@ export function getState(): Record<string, any> {
     busy: !!busy,
     busyGroup: busy ? busy.group : '',
     busyForMs: busy ? Math.round(performance.now() - busy.startedAt) : 0,
+    officialStateIdle: previousStateIdleGroup,
+    motionStateName,
     heldGroup,
     holding: !!heldGroup && !busy,
     queueLength: queue.length,
@@ -1426,6 +1770,11 @@ export function exposeDebugApi(): void {
     setParameter: setParameterByName,
     getParameter: getParameterByName,
     trigger: triggerByDrawable,
+    // 调试：走与通用触摸兜底相同的 requestAction 入口（官方玩法激活时 torch / touch 通用触摸组应被吞掉）
+    requestActionForTest: (group: string) => requestAction(modelProvider?.(), group),
+    isGenericTouchGroup,
+    inGameplayBehavior: isInGameplayBehavior,
+    isGenericSuppressedNow: (group: string) => isGenericTouchGroup(group) && isInGameplayBehavior(),
     isBusy,
     officialGestures: () =>
       officialGestures
@@ -1462,9 +1811,35 @@ export function exposeDebugApi(): void {
     officialMotionSet: (name: string, normalTime: number, idle: number) =>
       officialGestures?.debugMotionSet(name, normalTime, idle),
     officialListener: (type: number, name: string) => officialGestures?.debugListener(type, name),
+    stickyDebug: (x: number, y: number) => {
+      const out: any[] = [];
+      for (const rule of rules) {
+        if (!isStickyCircleRule(rule) || !rule.drawable) continue;
+        const cached = lastCircleQuads.get(`${previousStateIdleGroup}:${rule.key}`);
+        const q = getScreenQuads().find((item) => item.key === rule.key);
+        out.push({ drawable: rule.drawable, group: previousStateIdleGroup, has: !!cached, n: cached ? cached.points.length : 0, pts: cached ? cached.points : null, anchors: cached ? cached.anchors : null, usingCache: !!(q && q.usingCache), current: q ? q.points : null });
+      }
+      const model = modelProvider?.();
+      const view = viewProvider?.();
+      const hit = model && view ? stickyRuleAtView(model, view, x, y) : null;
+      return { out, hit: hit ? hit.drawable : null };
+    },
     clearOverrides: () => modelProvider?.()?.clearParameterOverrides(),
     paramNames: () => modelProvider?.()?.getParameterNameList() ?? [],
     paramSnapshot: () => modelProvider?.()?.getParameterSnapshot() ?? [],
+    viewInfo: () => {
+      const v = viewProvider?.();
+      const m = v?.getViewMatrix();
+      return v && m
+        ? {
+            zoom: v.getZoom(),
+            translateX: m.getTranslateX(),
+            translateY: m.getTranslateY(),
+            scaleX: m.getScaleX(),
+            scaleY: m.getScaleY(),
+          }
+        : null;
+    },
     motionGroups: () => modelProvider?.()?.getMotionGroups() ?? [],
     abort: abortAction,
     primary: () =>

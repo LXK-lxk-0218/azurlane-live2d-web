@@ -330,6 +330,10 @@ export class Gestures {
     const playing = this.host.playing();
     return playing !== undefined && playing === this.started;
   }
+  /** 是否已离开初始界面：当前 idle 不是 0，或官方规则启动的动作正在播放。 */
+  inGameplay(): boolean {
+    return this.idleIndex !== 0 || this.busy();
+  }
 
   /**
    * A press over the given parts, front to back. Returns whether the press belongs to the model:

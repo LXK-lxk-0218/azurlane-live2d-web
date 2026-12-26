@@ -1379,6 +1379,12 @@ export class LAppModel extends CubismUserModel {
     this._motionSerial++;
   }
 
+  /** 当前动作是否自带该参数的曲线（用于决定监听写参数会不会覆盖动画渐变） */
+  public motionAnimatesParameter(name: string): boolean {
+    if (this._motionParamIds == null) return false;
+    return this._motionParamIds.has(name);
+  }
+
   /** 自动测试用：模型里真实存在的参数名 / 动作组名 */
   public getParameterNameList(): string[] {
     const out: string[] = [];

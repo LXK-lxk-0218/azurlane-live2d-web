@@ -611,6 +611,8 @@ function bindGestures(): void {
 
   let officialActive = false;
 
+  let paramDragActive = false;
+
 
 
   const cancelLongPress = (): void => {
@@ -647,6 +649,8 @@ function bindGestures(): void {
 
     officialActive = false;
 
+    paramDragActive = false;
+
     if (shipL2D.beginOfficialPress(event.clientX, event.clientY)) {
 
       officialActive = true;
@@ -666,6 +670,14 @@ function bindGestures(): void {
     circleActive = shipL2D.beginCircle(model, view, event.clientX, event.clientY);
 
     if (circleActive) {
+
+      return;
+
+    }
+
+    paramDragActive = shipL2D.beginParamDrag(model, view, event.clientX, event.clientY);
+
+    if (paramDragActive) {
 
       return;
 
@@ -707,6 +719,14 @@ function bindGestures(): void {
     if (circleActive) {
 
       shipL2D.updateCircle(event.clientX, event.clientY);
+
+      return;
+
+    }
+
+    if (paramDragActive) {
+
+      shipL2D.updateParamDrag(currentModel(), event.clientX, event.clientY);
 
       return;
 
@@ -777,6 +797,18 @@ function bindGestures(): void {
 
     }
 
+    if (paramDragActive) {
+
+      paramDragActive = false;
+
+      shipL2D.endParamDrag();
+
+      finish();
+
+      return;
+
+    }
+
 
     finish();
 
@@ -815,6 +847,14 @@ function bindGestures(): void {
       circleActive = false;
 
       shipL2D.endCircle();
+
+    }
+
+    if (paramDragActive) {
+
+      paramDragActive = false;
+
+      shipL2D.cancelParamDrag();
 
     }
 
